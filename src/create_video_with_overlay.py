@@ -18,7 +18,7 @@ def draw_joystick(image, lin_x, lin_y, ang_z, base_height, jump_height, max_lin_
         color = (int(55+200 * (0.5 + 0.5 * i / radius)), int(55+200 * (0.5 + 0.5 * i / radius)), int(55+200 * (0.5 + 0.5 * i / radius)))
         cv2.circle(image, (x_offset + radius, y_offset + radius), r, color, -1)
 
-    # Draw the joystick position with shadow directly on the image
+    # Draw the joystick position with shadogrep -n "num_commands\|commands_scale\|command_cfg\|lin_vel_x\|ang_vel" src/go2_env.pyw directly on the image
     joystick_x = int(x_offset + radius + (lin_y / max_lin_y) * radius)
     joystick_y = int(y_offset + radius - (lin_x / max_lin_x) * radius)
     cv2.circle(image, (joystick_x + 2, joystick_y + 2), int(radius * 0.12), (0, 0, 0), -1)  # Shadow

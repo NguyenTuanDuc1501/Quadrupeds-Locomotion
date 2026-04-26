@@ -148,7 +148,7 @@ def main():
             
             if dones.any():
                 iter = 0
-          
+            
     if args.save_data:
         # save the images and commands
         images_buffer = np.array(images_buffer)

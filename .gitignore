@@ -136,3 +136,8 @@ logs
 mujoco-3*
 *.zip
 *.pkl
+rl_env/
+__pycache__/
+*.pyc
+rl_env/
+__pycache__/

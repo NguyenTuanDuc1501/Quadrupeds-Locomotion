@@ -89,8 +89,8 @@ def get_cfgs():
             "RL_calf_joint",
         ],
         # PD
-        "kp": 20.0,
-        "kd": 0.5,
+        "kp": 40.0,
+        "kd": 1.5,
         # termination
         "termination_if_roll_greater_than": 10,  # degree
         "termination_if_pitch_greater_than": 10,
@@ -99,7 +99,7 @@ def get_cfgs():
         "base_init_quat": [1.0, 0.0, 0.0, 0.0],
         "episode_length_s": 20.0,
         "resampling_time_s": 4.0,
-        "action_scale": 0.25,
+        "action_scale": 1.0,
         "simulate_action_latency": True,
         "clip_actions": 100.0,
     }
@@ -152,10 +152,10 @@ def main():
     parser.add_argument("-e", "--exp_name", type=str, default="go2-walking")
     parser.add_argument("-B", "--num_envs", type=int, default=4096)
     parser.add_argument("--max_iterations", type=int, default=10000)
-    parser.add_argument("--device", type=str, default="cuda:0", help="device to use: 'cpu' or 'cuda:0'")
+    parser.add_argument("--device", type=str, default="cpu", help="device to use: 'cpu' or 'cuda:0'")
     args = parser.parse_args()
 
-    backend = gs.constants.backend.gpu if args.device.lower() == "cuda:0" else gs.constants.backend.cpu
+    backend = gs.constants.backend.cpu
     gs.init(logging_level="warning", backend=backend)
 
     log_dir = f"logs/{args.exp_name}"
@@ -172,10 +172,10 @@ def main():
         obs_cfg=obs_cfg,
         reward_cfg=reward_cfg,
         command_cfg=command_cfg,
-        device=args.device,
+        device="cpu",
     )
 
-    runner = OnPolicyRunner(env, train_cfg, log_dir, device=args.device)
+    runner = OnPolicyRunner(env, train_cfg, log_dir, device="cpu")
 
     pickle.dump(
         [env_cfg, obs_cfg, reward_cfg, command_cfg, train_cfg],

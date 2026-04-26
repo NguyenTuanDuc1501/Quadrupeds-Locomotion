@@ -1,3 +1,9 @@
+import torch
+torch.set_default_device("cpu")
+
+import os
+os.environ["CUDA_VISIBLE_DEVICES"] = ""
+
 import random
 import torch
 import math
@@ -19,8 +25,8 @@ def gs_additive(base, increment):
 
 
 class Go2Env:
-    def __init__(self, num_envs, env_cfg, obs_cfg, reward_cfg, command_cfg, show_viewer=False, device="cuda", add_camera = False):
-        self.device = torch.device(device)
+    def __init__(self, num_envs, env_cfg, obs_cfg, reward_cfg, command_cfg, show_viewer=False, device="cpu", add_camera = False):
+        self.device = torch.device("cpu")
 
         self.num_envs = num_envs
         self.num_obs = obs_cfg["num_obs"]
@@ -63,7 +69,7 @@ class Go2Env:
         self.scene.add_entity(gs.morphs.URDF(file="urdf/plane/plane.urdf", fixed=True))
 
         # add robot
-        self.base_init_pos = torch.tensor(self.env_cfg["base_init_pos"], device=self.device)
+        self.base_init_pos = torch.tensor(self.env_cfg["base_init_pos"]).to("cpu")
         self.base_init_quat = torch.tensor(self.env_cfg["base_init_quat"], device=self.device)
         self.inv_base_init_quat = inv_quat(self.base_init_quat)
         self.robot = self.scene.add_entity(
