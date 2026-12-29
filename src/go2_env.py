@@ -1,8 +1,6 @@
 import torch
-torch.set_default_device("cpu")
 
 import os
-os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import random
 import torch
@@ -14,19 +12,10 @@ from genesis.utils.geom import quat_to_xyz, transform_by_quat, inv_quat, transfo
 def gs_rand_float(lower, upper, shape, device):
     return (upper - lower) * torch.rand(size=shape, device=device) + lower
 
-def gs_rand_gaussian(mean, min, max, n_std, shape, device):
-    mean_tensor = mean.expand(shape).to(device)
-    std_tensor = torch.full(shape, (max - min)/ 4.0 * n_std, device=device)
-    return torch.clamp(torch.normal(mean_tensor, std_tensor), min, max)
-
-def gs_additive(base, increment):
-    return base + increment
-
-
 
 class Go2Env:
-    def __init__(self, num_envs, env_cfg, obs_cfg, reward_cfg, command_cfg, show_viewer=False, device="cpu", add_camera = False):
-        self.device = torch.device("cpu")
+    def __init__(self, num_envs, env_cfg, obs_cfg, reward_cfg, command_cfg, show_viewer=False, device="cpu", add_camera=False, add_terrain=False):
+        self.device = torch.device(device)
 
         self.num_envs = num_envs
         self.num_obs = obs_cfg["num_obs"]
@@ -69,7 +58,7 @@ class Go2Env:
         self.scene.add_entity(gs.morphs.URDF(file="urdf/plane/plane.urdf", fixed=True))
 
         # add robot
-        self.base_init_pos = torch.tensor(self.env_cfg["base_init_pos"]).to("cpu")
+        self.base_init_pos = torch.tensor(self.env_cfg["base_init_pos"]).to(self.device)
         self.base_init_quat = torch.tensor(self.env_cfg["base_init_quat"], device=self.device)
         self.inv_base_init_quat = inv_quat(self.base_init_quat)
         self.robot = self.scene.add_entity(
@@ -90,8 +79,103 @@ class Go2Env:
                 GUI=True,
             )
 
+        # ── Terrain obstacles (optional) ────────────────────────────────────
+        if add_terrain:
+            half_w  = 1.5   # chiều rộng mỗi vật cản
+            x_start = 1.5   # cách robot 1.5m về phía +X
+            step_d  = 0.5   # độ sâu mỗi bậc theo trục X
+            step_unit = 0.03  # chiều cao mỗi bậc đơn = 3cm
+
+            # ── Cầu thang: 3 bậc LÊN + 2 bậc XUỐNG (hình núi) ─────────────
+            # Bên trái (y > 0)
+            # Bậc lên: i=0→3cm, i=1→6cm, i=2→9cm
+            for i in range(3):
+                h = (i + 1) * step_unit          # 0.03, 0.06, 0.09
+                xc = x_start + step_d * i + step_d / 2
+                self.scene.add_entity(
+                    gs.morphs.Box(
+                        size=(step_d, half_w, h),
+                        pos=(xc, +half_w / 2, h / 2),
+                        euler=(0.0, 0.0, 0.0),
+                        fixed=True,
+                    )
+                )
+            # Bậc xuống: i=0→6cm, i=1→3cm
+            for i in range(2):
+                h = (2 - i) * step_unit          # 0.06, 0.03
+                xc = x_start + step_d * (3 + i) + step_d / 2
+                self.scene.add_entity(
+                    gs.morphs.Box(
+                        size=(step_d, half_w, h),
+                        pos=(xc, +half_w / 2, h / 2),
+                        euler=(0.0, 0.0, 0.0),
+                        fixed=True,
+                    )
+                )
+
+            # ── Dốc nghiêng: LÊN → Đỉnh phẳng → XUỐNG (bên phải, y < 0) ────
+            ramp_angle_deg = 5.0
+            ramp_angle_rad = math.radians(ramp_angle_deg)
+            ramp_length    = 1.5       # chiều dài mỗi đoạn dốc
+            ramp_thickness = 0.03      # độ dày tấm dốc
+            platform_l     = 0.6       # chiều dài mặt phẳng ở đỉnh
+            y_ramp         = -half_w / 2   # tâm Y của dốc (bên phải)
+
+            # Chiều cao đạt được sau khi leo hết dốc lên
+            h_top = ramp_length * math.sin(ramp_angle_rad)  # ≈ 0.131m
+
+            # --- Dốc LÊN ---
+            # Đầu thấp tại x_start, đầu cao tại x_start + L*cos(angle)
+            cx_up = x_start + (ramp_length / 2.0) * math.cos(ramp_angle_rad)
+            cz_up = (ramp_length / 2.0) * math.sin(ramp_angle_rad) \
+                  + (ramp_thickness / 2.0) * math.cos(ramp_angle_rad)
+            self.scene.add_entity(
+                gs.morphs.Box(
+                    size=(ramp_length, half_w, ramp_thickness),
+                    pos=(cx_up, y_ramp, cz_up),
+                    euler=(0.0, -ramp_angle_deg, 0.0),   # âm → đầu xa (+X) cao hơn
+                    fixed=True,
+                )
+            )
+
+            # --- Mặt phẳng đỉnh ---
+            x_top_start = x_start + ramp_length * math.cos(ramp_angle_rad)
+            self.scene.add_entity(
+                gs.morphs.Box(
+                    size=(platform_l, half_w, ramp_thickness),
+                    pos=(x_top_start + platform_l / 2.0, y_ramp,
+                         h_top + ramp_thickness / 2.0),
+                    euler=(0.0, 0.0, 0.0),
+                    fixed=True,
+                )
+            )
+
+            # --- Dốc XUỐNG ---
+            # Đầu cao tại x_top_start + platform_l (ở h_top), đầu thấp về z=0
+            x_down_start = x_top_start + platform_l
+            cx_down = x_down_start + (ramp_length / 2.0) * math.cos(ramp_angle_rad)
+            cz_down = h_top - (ramp_length / 2.0) * math.sin(ramp_angle_rad) \
+                    + (ramp_thickness / 2.0) * math.cos(ramp_angle_rad)
+            self.scene.add_entity(
+                gs.morphs.Box(
+                    size=(ramp_length, half_w, ramp_thickness),
+                    pos=(cx_down, y_ramp, cz_down),
+                    euler=(0.0, +ramp_angle_deg, 0.0),   # dương → đầu xa (+X) thấp hơn
+                    fixed=True,
+                )
+            )
+
+            x_total_end = x_down_start + ramp_length * math.cos(ramp_angle_rad)
+            print(
+                f"[Terrain] ✅ Cầu thang (y>0, x={x_start:.1f}-{x_start+step_d*5:.1f}m) "
+                f"| Dốc 5° lên→đỉnh→xuống (y<0, x={x_start:.1f}-{x_total_end:.1f}m)"
+            )
+
+
+
         # build
         self.scene.build(n_envs=num_envs, env_spacing=(1.0, 1.0))
+
 
         # names to indices
         self.motor_dofs = [self.robot.get_joint(name).dof_idx_local for name in self.env_cfg["dof_names"]]
@@ -120,12 +204,13 @@ class Go2Env:
         self.episode_length_buf = torch.zeros((self.num_envs,), device=self.device, dtype=gs.tc_int)
         self.commands = torch.zeros((self.num_envs, self.num_commands), device=self.device, dtype=gs.tc_float)
         self.commands_scale = torch.tensor(
-            [self.obs_scales["lin_vel"], self.obs_scales["lin_vel"], self.obs_scales["ang_vel"], self.obs_scales["lin_vel"], self.obs_scales["lin_vel"]] ,
+            [self.obs_scales["lin_vel"], self.obs_scales["lin_vel"], self.obs_scales["ang_vel"]],
             device=self.device,
             dtype=gs.tc_float,
         )
         self.actions = torch.zeros((self.num_envs, self.num_actions), device=self.device, dtype=gs.tc_float)
         self.last_actions = torch.zeros_like(self.actions)
+        self.last_last_actions = torch.zeros_like(self.actions)  # v5: cho đạo hàm bậc 2
         self.dof_pos = torch.zeros_like(self.actions)
         self.dof_vel = torch.zeros_like(self.actions)
         self.last_dof_vel = torch.zeros_like(self.actions)
@@ -137,44 +222,13 @@ class Go2Env:
             dtype=gs.tc_float,
         )
         
-        self.jump_toggled_buf = torch.zeros((self.num_envs,), device=self.device)
-        self.jump_target_height = torch.zeros((self.num_envs,), device=self.device)
-        
         self.extras = dict()  # extra information for logging
 
-    def _resample_commands(self, envs_idx):
-        # self.commands[envs_idx, 0] = gs_rand_float(*self.command_cfg["lin_vel_x_range"], (len(envs_idx),), self.device)
-        # self.commands[envs_idx, 1] = gs_rand_float(*self.command_cfg["lin_vel_y_range"], (len(envs_idx),), self.device)
-        # self.commands[envs_idx, 2] = gs_rand_float(*self.command_cfg["ang_vel_range"], (len(envs_idx),), self.device)
-        # self.commands[envs_idx, 0] =  gs_additive(self.last_actions[envs_idx, 0], self.command_cfg["lin_vel_x_range"][0] + (self.command_cfg["lin_vel_x_range"][1] - self.command_cfg["lin_vel_x_range"][0]) * torch.sin(2 * math.pi * self.episode_length_buf[envs_idx] / 300))
-        self.commands[envs_idx, 0] =  gs_rand_gaussian(self.last_actions[envs_idx, 0], *self.command_cfg["lin_vel_x_range"],  2.0, (len(envs_idx),), self.device)
-        self.commands[envs_idx, 1] =  gs_rand_gaussian(self.last_actions[envs_idx, 1], *self.command_cfg["lin_vel_y_range"],  2.0, (len(envs_idx),), self.device)
-        self.commands[envs_idx, 2] =  gs_rand_gaussian(self.last_actions[envs_idx, 2], *self.command_cfg["ang_vel_range"],  2.0, (len(envs_idx),), self.device)
-        self.commands[envs_idx, 3] =  gs_rand_gaussian(self.last_actions[envs_idx, 3], *self.command_cfg["height_range"],  0.5,(len(envs_idx),), self.device)
-        self.commands[envs_idx, 4] = 0.0
-        
-        # scale lin_vel and ang_vel proportionally to the height difference between the target and default height
-        height_diff_scale = 0.5 + abs(self.commands[envs_idx, 3] - self.reward_cfg["base_height_target"])/ (self.command_cfg["height_range"][1] - self.reward_cfg["base_height_target"]) * 0.5
-        self.commands[envs_idx, 0] *= height_diff_scale
-        self.commands[envs_idx, 1] *= height_diff_scale
-        self.commands[envs_idx, 2] *= height_diff_scale
-        
     def _sample_commands(self, envs_idx):
         self.commands[envs_idx, 0] = gs_rand_float(*self.command_cfg["lin_vel_x_range"], (len(envs_idx),), self.device)
         self.commands[envs_idx, 1] = gs_rand_float(*self.command_cfg["lin_vel_y_range"], (len(envs_idx),), self.device)
         self.commands[envs_idx, 2] = gs_rand_float(*self.command_cfg["ang_vel_range"], (len(envs_idx),), self.device)
-        self.commands[envs_idx, 3] = gs_rand_float(*self.command_cfg["height_range"], (len(envs_idx),), self.device)
-        self.commands[envs_idx, 4] = 0.0
-        
-        # scale lin_vel and ang_vel proportionally to the height difference between the target and default height
-        height_diff_scale = 0.5 + abs(self.commands[envs_idx, 3] - self.reward_cfg["base_height_target"])/ (self.command_cfg["height_range"][1] - self.reward_cfg["base_height_target"]) * 0.5
-        self.commands[envs_idx, 0] *= height_diff_scale
-        self.commands[envs_idx, 1] *= height_diff_scale
-        self.commands[envs_idx, 2] *= height_diff_scale
-    
-    def _sample_jump_commands(self, envs_idx):
-        self.commands[envs_idx, 4] = gs_rand_float(*self.command_cfg["jump_range"], (len(envs_idx),), self.device)
-        
+
     def step(self, actions, is_train=True):
         self.actions = torch.clip(actions, -self.env_cfg["clip_actions"], self.env_cfg["clip_actions"])
         exec_actions = self.last_actions if self.simulate_action_latency else self.actions
@@ -196,35 +250,25 @@ class Go2Env:
         self.dof_pos[:] = self.robot.get_dofs_position(self.motor_dofs)
         self.dof_vel[:] = self.robot.get_dofs_velocity(self.motor_dofs)
 
-        # resample commands, it is a variable that holds the indices of environments that need to be resampled or reset. 
+        # resample commands
         envs_idx = (
             (self.episode_length_buf % int(self.env_cfg["resampling_time_s"] / self.dt) == 0)
             .nonzero(as_tuple=False)
             .flatten()
         )
         if is_train:
-            # self._resample_commands(all_envs_idx)
             self._sample_commands(envs_idx)
-            # Idxs with probability of 5% to sample random commands
-            ranomd_idxs_1 = torch.randperm(self.num_envs)[:int(self.num_envs * 0.05)]
-            self._sample_commands(ranomd_idxs_1)
-            
-            random_idxs_2 = torch.randperm(self.num_envs)[:int(self.num_envs * 0.05)]
-            self._sample_jump_commands(random_idxs_2)
-            
-        # Update jump_toggled_buf if command 4 goes from 0 -> non-zero
-        jump_cmd_now = (self.commands[:, 4] > 0.0).float()
-        toggle_mask = ((self.jump_toggled_buf == 0.0) & (jump_cmd_now > 0.0)).float()
-        self.jump_toggled_buf += toggle_mask * self.reward_cfg["jump_reward_steps"]  # stay 'active' for n steps, for example
-        self.jump_toggled_buf = torch.clamp(self.jump_toggled_buf - 1.0, min=0.0)
-        # Update jump_target_height if command 4 goes from 0 -> non-zero
-        self.jump_target_height = torch.where(jump_cmd_now > 0.0, self.commands[:, 4], self.jump_target_height)
-        
-        # print(f'jump_toggled_buf: {self.jump_toggled_buf}, jump_target_height: {self.jump_target_height}, commands: {self.commands}')
+            # 5% random resample for diversity
+            random_idxs = torch.randperm(self.num_envs)[:int(self.num_envs * 0.05)]
+            self._sample_commands(random_idxs)
+
         # check termination and reset
         self.reset_buf = self.episode_length_buf > self.max_episode_length
         self.reset_buf |= torch.abs(self.base_euler[:, 1]) > self.env_cfg["termination_if_pitch_greater_than"]
         self.reset_buf |= torch.abs(self.base_euler[:, 0]) > self.env_cfg["termination_if_roll_greater_than"]
+        # Anti-hacking: terminate if robot is too low or flipped
+        self.reset_buf |= self.base_pos[:, 2] < self.env_cfg["termination_if_height_lower_than"]
+        self.reset_buf |= self.projected_gravity[:, 2] > self.env_cfg["termination_if_gravity_z_greater_than"]
 
         time_out_idx = (self.episode_length_buf > self.max_episode_length).nonzero(as_tuple=False).flatten()
         self.extras["time_outs"] = torch.zeros_like(self.reset_buf, device=self.device, dtype=gs.tc_float)
@@ -239,25 +283,22 @@ class Go2Env:
             self.rew_buf += rew
             self.episode_sums[name] += rew
 
-        # compute observations
+        # compute observations: 3 + 3 + 3 + 12 + 12 + 12 = 45
         self.obs_buf = torch.cat(
             [
                 self.base_ang_vel * self.obs_scales["ang_vel"],  # 3
                 self.projected_gravity,  # 3
-                self.commands * self.commands_scale,  # 5
+                self.commands[:, :3] * self.commands_scale,  # 3
                 (self.dof_pos - self.default_dof_pos) * self.obs_scales["dof_pos"],  # 12
                 self.dof_vel * self.obs_scales["dof_vel"],  # 12
                 self.actions,  # 12
-                (self.jump_toggled_buf / self.reward_cfg["jump_reward_steps"]).unsqueeze(-1),  # 1
             ],
             axis=-1,
         )
 
+        self.last_last_actions[:] = self.last_actions[:]  # v5: lưu action t-2
         self.last_actions[:] = self.actions[:]
         self.last_dof_vel[:] = self.dof_vel[:]
-        
-        # Reset jump command
-        self.commands[:, 4] = 0.0
 
         return self.obs_buf, None, self.rew_buf, self.reset_buf, self.extras
 
@@ -292,11 +333,10 @@ class Go2Env:
 
         # reset buffers
         self.last_actions[envs_idx] = 0.0
+        self.last_last_actions[envs_idx] = 0.0
         self.last_dof_vel[envs_idx] = 0.0
         self.episode_length_buf[envs_idx] = 0
         self.reset_buf[envs_idx] = True
-        self.jump_toggled_buf[envs_idx] = 0.0
-        self.jump_target_height[envs_idx] = 0.0
 
         # fill extras
         self.extras["episode"] = {}
@@ -307,113 +347,91 @@ class Go2Env:
             self.episode_sums[key][envs_idx] = 0.0
 
         self._sample_commands(envs_idx)
-        
-        # set target height command to default height
-        self.commands[envs_idx, 3] = self.reward_cfg["base_height_target"]
-        
 
     def reset(self):
         self.reset_buf[:] = True
         self.reset_idx(torch.arange(self.num_envs, device=self.device))
         return self.obs_buf, None
 
-    # ------------ reward functions----------------
+    # ------------ reward functions ----------------
+
     def _reward_tracking_lin_vel(self):
-        # Tracking of linear velocity commands (xy axes)
+        """Tracking of linear velocity commands (xy axes).
+        Anti-hacking: only give tracking reward when robot is in a valid upright stance."""
+        upright_mask = (self.projected_gravity[:, 2] < self.reward_cfg["tracking_upright_gravity_threshold"]).float()
+        height_mask = (self.base_pos[:, 2] > self.reward_cfg["tracking_min_height"]).float()
+        valid_mask = upright_mask * height_mask
         lin_vel_error = torch.sum(torch.square(self.commands[:, :2] - self.base_lin_vel[:, :2]), dim=1)
-        return torch.exp(-lin_vel_error / self.reward_cfg["tracking_sigma"])
+        return valid_mask * torch.exp(-lin_vel_error / self.reward_cfg["tracking_sigma"])
 
     def _reward_tracking_ang_vel(self):
-        # Tracking of angular velocity commands (yaw)
+        """Tracking of angular velocity commands (yaw)"""
         ang_vel_error = torch.square(self.commands[:, 2] - self.base_ang_vel[:, 2])
         return torch.exp(-ang_vel_error / self.reward_cfg["tracking_sigma"])
 
     def _reward_lin_vel_z(self):
-        # Penalize z axis base linear velocity
-        active_mask = (self.jump_toggled_buf < 0.01).float()
-        return active_mask * torch.square(self.base_lin_vel[:, 2])
+        """Penalize z axis base linear velocity (bouncing)"""
+        return torch.square(self.base_lin_vel[:, 2])
+
+    def _reward_orientation(self):
+        """Penalize deviation from upright orientation (gravity-based).
+        proj_gravity_z == -1.0 means perfectly upright."""
+        return torch.square(1.0 + self.projected_gravity[:, 2])
 
     def _reward_action_rate(self):
-        # Penalize changes in actions
-        active_mask = (self.jump_toggled_buf < 0.01).float()
-        return active_mask * torch.sum(torch.square(self.last_actions - self.actions), dim=1)
+        """Penalize changes in actions (jerky motion)"""
+        return torch.sum(torch.square(self.last_actions - self.actions), dim=1)
 
     def _reward_similar_to_default(self):
-        # Penalize joint poses far away from default pose
-        active_mask = (self.jump_toggled_buf < 0.01).float()
-        return active_mask * torch.sum(torch.abs(self.dof_pos - self.default_dof_pos), dim=1)
+        """Penalize joint poses far away from default pose"""
+        return torch.sum(torch.abs(self.dof_pos - self.default_dof_pos), dim=1)
 
     def _reward_base_height(self):
-        # Penalize base height away from target
-        # return torch.square(self.base_pos[:, 2] - self.reward_cfg["base_height_target"])
-        active_mask = (self.jump_toggled_buf < 0.01).float()
-        return active_mask * torch.square(self.base_pos[:, 2] - self.commands[:, 3])
-    
-    # def _reward_jump(self):
-    #     # Reward if jump_toggled_buf > 0, even if command is now 0
-    #     target_height = self.jump_target_height
-    #     # Reward is active if jump_toggled_buf is active and some steps have passed (in order to prepare for jump)
-    #     active_mask = (self.jump_toggled_buf > 0.0).float() * (self.jump_toggled_buf < (1.0/3.0 * self.reward_cfg["jump_reward_steps"])).float()
-    #     active_mask_speed = (self.jump_toggled_buf > 1.0/3.0 * self.reward_cfg["jump_reward_steps"]).float() * (self.jump_toggled_buf < (2.0/3.0 * self.reward_cfg["jump_reward_steps"])).float()
-    #     # Reward for reaching the target height
-    #     height_reward = torch.exp(-torch.square(self.base_pos[:, 2] - target_height))
-        
-    #     # Reward for having a significant upward velocity
-    #     upward_velocity_reward = 5 * torch.exp(-torch.square(self.base_lin_vel[:, 2] - self.reward_cfg["jump_upward_velocity"]))
-        
-    #     stay_penalty = -torch.square(self.base_pos[:, 2] - target_height) * (self.jump_toggled_buf > (2.0/3.0 * self.reward_cfg["jump_reward_steps"])).float()
+        """Penalize base height away from target"""
+        return torch.square(self.base_pos[:, 2] - self.reward_cfg["base_height_target"])
 
-    #     return active_mask * height_reward + active_mask_speed * upward_velocity_reward + stay_penalty * 0.1
+    # ═══ Gait quality rewards ═══
 
-    # def _reward_jump(self):
-    #     target_height = self.jump_target_height
-        
-    #     # Target speed the robot should have to reach the target height in half the available time, considering the gravity (uniform acceleration)
-    #     delta_height = target_height - self.base_pos[:, 2]
-    #     available_time = self.reward_cfg["jump_reward_steps"] * self.dt * 0.6 * 0.5
-    #     target_speed = torch.sqrt(2 * torch.abs(delta_height) * 9.81) * torch.sign(delta_height)
-        
-    #     # Phase 2: near peak height
-    #     phase2_mask = (self.jump_toggled_buf >= (0.3 * self.reward_cfg["jump_reward_steps"])) & (self.jump_toggled_buf < (0.6 * self.reward_cfg["jump_reward_steps"]))
-    #     target_height_reward = torch.exp(-torch.square(self.base_pos[:, 2] - target_height))
-    #     # upward_speed_reward = torch.exp(-torch.square(self.base_lin_vel[:, 2] - target_speed))
-    #     upward_speed_reward = torch.exp(self.base_lin_vel[:, 2]) * 0.2
-    #     binary_reward_close_to_target = (torch.abs(self.base_pos[:, 2] - target_height) < 0.2).float() * 6.0
+    def _reward_hip_abduction(self):
+        """Phạt khớp hip dạng ra quá xa vị trí mặc định (chỉ 4 khớp hip).
+        Hip joints nằm ở index 0, 3, 6, 9 trong dof_pos (FR, FL, RR, RL)."""
+        hip_indices = [0, 3, 6, 9]
+        hip_deviation = self.dof_pos[:, hip_indices] - self.default_dof_pos[hip_indices]
+        return torch.sum(torch.square(hip_deviation), dim=1)
 
-        
-    #     # # Phase 1: descend
-    #     phase1_mask = (self.jump_toggled_buf >= (0.6 * self.reward_cfg["jump_reward_steps"]))
-    #     phase1_penalty = -torch.square(self.base_pos[:, 2] - self.reward_cfg["base_height_target"])
+    def _reward_pitch_penalty(self):
+        """Phạt khi thân robot nghiêng trước-sau (pitch), ép giữ ngang bằng.
+        base_euler[:, 1] = pitch angle (radian)."""
+        return torch.square(self.base_euler[:, 1])
 
-    #     return (
-    #         phase2_mask.float() * (target_height_reward * 2 + upward_speed_reward + binary_reward_close_to_target) +
-    #         phase1_mask.float() * phase1_penalty * 0.08
-    #     )
-    
-    def _reward_jump_height_tracking(self):
-        """Continuous reward for minimizing distance to target height during peak phase"""
-        mask = ((self.jump_toggled_buf >= 0.3 * self.reward_cfg["jump_reward_steps"]) & 
-                (self.jump_toggled_buf < 0.6 * self.reward_cfg["jump_reward_steps"]))
-        target_height = self.jump_target_height
-        height_diff = torch.exp(-torch.square(self.base_pos[:, 2] - target_height))
-        return mask.float() * height_diff
+    def _reward_foot_clearance(self):
+        """Thưởng khi chân có chuyển động (không kéo lê mặt đất).
+        Dùng proxy: vận tốc khớp calf lớn → chân đang swing → thưởng."""
+        calf_indices = [2, 5, 8, 11]
+        calf_vel = torch.abs(self.dof_vel[:, calf_indices])
+        return torch.mean(torch.clamp(calf_vel, 0, 5.0), dim=1)
 
-    def _reward_jump_height_achievement(self):
-        """Binary reward for reaching close to target height during peak phase"""
-        mask = ((self.jump_toggled_buf >= 0.3 * self.reward_cfg["jump_reward_steps"]) & 
-                (self.jump_toggled_buf < 0.6 * self.reward_cfg["jump_reward_steps"]))
-        target_height = self.jump_target_height
-        binary_bonus = (torch.abs(self.base_pos[:, 2] - target_height) < 0.2).float()
-        return mask.float() * binary_bonus
+    def _reward_torque_penalty(self):
+        """Phạt torque quá lớn — giúp chuyển động mượt, tiết kiệm năng lượng."""
+        torque = self.env_cfg["kp"] * (
+            self.actions * self.env_cfg["action_scale"] + self.default_dof_pos - self.dof_pos
+        ) - self.env_cfg["kd"] * self.dof_vel
+        return torch.sum(torch.square(torque), dim=1)
 
-    def _reward_jump_speed(self):
-        """Reward for upward velocity during peak phase"""
-        mask = ((self.jump_toggled_buf >= 0.3 * self.reward_cfg["jump_reward_steps"]) & 
-                (self.jump_toggled_buf < 0.6 * self.reward_cfg["jump_reward_steps"]))
-        return mask.float() * torch.exp(self.base_lin_vel[:, 2]) * 0.2
+    def _reward_smoothness(self):
+        """Phạt gia tốc khớp (jerk) — giúp chuyển động mượt mà, không giật cục."""
+        return torch.sum(torch.square(self.dof_vel - self.last_dof_vel), dim=1)
 
-    def _reward_jump_landing(self):
-        """Penalty for deviation from base height during landing"""
-        mask = (self.jump_toggled_buf >= 0.6 * self.reward_cfg["jump_reward_steps"])
-        height_error = -torch.square(self.base_pos[:, 2] - self.reward_cfg["base_height_target"])
-        return mask.float() * height_error 
+    def _reward_action_smoothness(self):
+        """v5: Phạt đạo hàm bậc 2 của action (gia tốc action).
+        Công thức: (a_t - 2*a_{t-1} + a_{t-2})^2
+        Giúp action thay đổi đều đặn, không giật cục."""
+        action_accel = self.actions - 2.0 * self.last_actions + self.last_last_actions
+        return torch.sum(torch.square(action_accel), dim=1)
+
+    def _reward_alive_reward(self):
+        """Thưởng liên tục khi robot đứng vững ở đúng chiều cao và tư thế thẳng.
+        Đây là cách chống reward hacking: robot chỉ kiếm điểm khi đứng, không phải bò."""
+        height_ok = (self.base_pos[:, 2] > 0.25).float()
+        upright_ok = (self.projected_gravity[:, 2] < -0.7).float()
+        return height_ok * upright_ok

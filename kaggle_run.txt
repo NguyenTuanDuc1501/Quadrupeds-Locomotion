@@ -1,0 +1,194 @@
+══════════════════════════════════════════════════════════════
+  Go2 Robot - Kaggle Notebook (PHIÊN BẢN ĐÃ KIỂM TRA ✅)
+  Tiếp tục train từ checkpoint 10000 → 30000+
+══════════════════════════════════════════════════════════════
+
+CHUẨN BỊ:
+  1. Upload go2_project.zip lên Kaggle Dataset (tên: go2-project)
+  2. Tạo Notebook → Add Data → chọn go2-project
+  3. Settings → Accelerator → GPU T4 x2
+  4. Dán từng Cell theo thứ tự bên dưới
+
+──────────────────────────────────────────────────────────────
+CELL 1 — Kiểm tra GPU
+──────────────────────────────────────────────────────────────
+
+!nvidia-smi
+
+import torch
+print(f"PyTorch: {torch.__version__}")
+print(f"CUDA available: {torch.cuda.is_available()}")
+if torch.cuda.is_available():
+    print(f"GPU: {torch.cuda.get_device_name(0)}")
+
+──────────────────────────────────────────────────────────────
+CELL 2 — Copy project từ /kaggle/input/ sang /kaggle/working/
+──────────────────────────────────────────────────────────────
+
+import os, shutil
+
+# Tìm đúng source_dir từ dataset Kaggle
+# (Thay 'tuanducnguyen123' và 'go2-project' bằng username/slug của bạn)
+source_dir = '/kaggle/input/go2-project'   # thử trước
+if not os.path.exists(source_dir):
+    # Kaggle đôi khi đặt theo format /kaggle/input/datasets/<user>/<slug>
+    import glob
+    candidates = glob.glob('/kaggle/input/**/src', recursive=True)
+    if candidates:
+        source_dir = os.path.dirname(candidates[0])
+    print(f"Auto-detected: {source_dir}")
+
+working_dir = '/kaggle/working'
+print(f"Copying from {source_dir} → {working_dir} ...")
+
+for item in os.listdir(source_dir):
+    s = os.path.join(source_dir, item)
+    d = os.path.join(working_dir, item)
+    if os.path.isdir(s):
+        if not os.path.exists(d):
+            shutil.copytree(s, d)
+    else:
+        if not os.path.exists(d):
+            shutil.copy2(s, d)
+
+print("✅ Copy xong!")
+print("Files:", os.listdir(working_dir))
+
+──────────────────────────────────────────────────────────────
+CELL 3 — Cài thư viện
+──────────────────────────────────────────────────────────────
+
+import subprocess, sys, os
+
+def run(cmd, desc=""):
+    print(f"📦 {desc}...")
+    r = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+    if r.returncode != 0:
+        print("STDERR:", r.stderr[-500:])
+    else:
+        print("✅ Done")
+
+run("pip install genesis-world -q", "Installing genesis-world")
+run("pip install tensorboard imageio moviepy -q", "Installing tensorboard, imageio")
+
+# Cài rsl_rl đúng cách qua pip install -e
+rsl_path = '/kaggle/working/rsl_rl'
+run(f"pip install -e {rsl_path} -q", "Installing rsl_rl")
+
+# Verify
+import genesis as gs
+from rsl_rl.runners import OnPolicyRunner
+print("✅ genesis OK")
+print("✅ rsl_rl OK")
+
+──────────────────────────────────────────────────────────────
+CELL 4 — Kiểm tra checkpoint
+──────────────────────────────────────────────────────────────
+
+import os, glob
+
+LOG_DIR = '/kaggle/working/src/logs/go2-walking'
+os.makedirs(LOG_DIR, exist_ok=True)
+
+checkpoints = sorted(glob.glob(f'{LOG_DIR}/model_*.pt'))
+if checkpoints:
+    latest = checkpoints[-1]
+    print(f"✅ Latest checkpoint: {latest}")
+    print(f"   Size: {os.path.getsize(latest)/1024/1024:.1f} MB")
+else:
+    print("⚠️  Không có checkpoint!")
+    print("Files:", os.listdir(LOG_DIR))
+
+──────────────────────────────────────────────────────────────
+CELL 5 — Bắt đầu Training! 🚀
+──────────────────────────────────────────────────────────────
+
+import subprocess, sys, glob, os
+
+LOG_DIR      = '/kaggle/working/src/logs/go2-walking'
+TRAIN_SCRIPT = '/kaggle/working/src/go2_train.py'
+
+checkpoints = sorted(glob.glob(f'{LOG_DIR}/model_*.pt'))
+if not checkpoints:
+    raise FileNotFoundError(f"Không có checkpoint trong {LOG_DIR}")
+
+latest_checkpoint = checkpoints[-1]
+print(f"🔄 Resume từ: {latest_checkpoint}")
+print(f"🎯 Target: 30000 iterations | num_envs: 4096")
+print("=" * 60)
+
+cmd = [
+    sys.executable, TRAIN_SCRIPT,
+    '--resume_path', latest_checkpoint,
+    '--num_envs',    '4096',
+    '--max_iterations', '30000',
+    '--device', 'cuda:0',
+]
+
+process = subprocess.Popen(
+    cmd,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.STDOUT,
+    text=True, bufsize=1,
+    cwd='/kaggle/working/src'
+)
+
+for line in process.stdout:
+    print(line, end='', flush=True)
+
+process.wait()
+print(f"\n[Exit code: {process.returncode}]")
+
+──────────────────────────────────────────────────────────────
+CELL 6 — Lưu checkpoint để download
+──────────────────────────────────────────────────────────────
+
+import os, shutil, glob
+
+LOG_DIR    = '/kaggle/working/src/logs/go2-walking'
+OUTPUT_DIR = '/kaggle/working/final_checkpoints'
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+all_ckpts  = sorted(glob.glob(f'{LOG_DIR}/model_*.pt'))
+milestones = {'model_15000.pt', 'model_20000.pt', 'model_25000.pt', 'model_30000.pt'}
+
+saved = []
+for ckpt in all_ckpts:
+    name = os.path.basename(ckpt)
+    if name in milestones or ckpt == all_ckpts[-1]:
+        shutil.copy(ckpt, OUTPUT_DIR)
+        saved.append(name)
+
+cfgs = f'{LOG_DIR}/cfgs.pkl'
+if os.path.exists(cfgs):
+    shutil.copy(cfgs, OUTPUT_DIR)
+    saved.append('cfgs.pkl')
+
+print(f"✅ Saved {len(saved)} files:")
+for f in sorted(os.listdir(OUTPUT_DIR)):
+    mb = os.path.getsize(f'{OUTPUT_DIR}/{f}') / 1024 / 1024
+    print(f"  📄 {f}  ({mb:.1f} MB)")
+
+print("\n📥 Tab OUTPUT (bên phải) → Download về máy!")
+
+──────────────────────────────────────────────────────────────
+GHI CHÚ QUAN TRỌNG
+──────────────────────────────────────────────────────────────
+
+• Kaggle T4 x2 = 2 GPU × 16GB = 32GB VRAM tổng
+  → num_envs 4096 là hợp lý, nếu OOM giảm xuống 2048
+
+• Kaggle session tối đa 9 tiếng / lần
+  → Mỗi session ~15,000–18,000 iterations
+  → Sau 9h: download checkpoint, tạo session mới → resume
+
+• File /kaggle/working/ bị XÓA sau session
+  → LUÔN chạy Cell 6 để lưu vào Output tab trước khi session hết!
+
+• Để resume từ checkpoint mới:
+  - Upload checkpoint về máy xong
+  - Upload lên Kaggle Dataset (tạo version mới)
+  - Chạy lại notebook từ Cell 2
+  - go2_train.py sẽ tự resume từ iteration cuối
+
+══════════════════════════════════════════════════════════════

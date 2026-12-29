@@ -129,15 +129,24 @@ dmypy.json
 # Cython debug symbols
 cython_debug/
 
-# Logs
-logs
+# Logs & checkpoints (chỉ giữ lại model_40800.pt + cfgs.pkl để chạy thử ngay)
+/logs/
+src/logs/*
+!src/logs/go2-walking/
+src/logs/go2-walking/*
 
-# Folders
+# Folders & local artifacts
 mujoco-3*
 *.zip
 *.pkl
+venv_robot/
 rl_env/
+kaggle_download/
+kaggle_download_v2/
+.codex
 __pycache__/
 *.pyc
-rl_env/
-__pycache__/
+
+# Un-ignore best pretrained checkpoint
+!src/logs/go2-walking/model_40800.pt
+!src/logs/go2-walking/cfgs.pkl
